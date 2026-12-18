@@ -7,9 +7,9 @@ internal sealed partial class Store
 {
     private const string TripSelect = """
         SELECT r.*, d.full_name, CONCAT(v.brand,' ',v.model) vehicle_name, v.registration_number, v.inventory_number,
-         w.id bill_id,w.issued_at,w.driver_name bill_driver,w.vehicle_name bill_vehicle,w.registration_number bill_reg,
-         w.inventory_number bill_inventory,w.departure_point bill_from,w.destination_point bill_to,w.route_description bill_route,
-         w.planned_departure bill_start,w.planned_return bill_end,
+         w.id bill_id, w.issued_at, d.full_name bill_driver, CONCAT(v.brand,' ',v.model) bill_vehicle, v.registration_number bill_reg,
+         v.inventory_number bill_inventory, r.departure_point bill_from, r.destination_point bill_to, r.route_description bill_route,
+         r.planned_departure bill_start, r.planned_return bill_end,
          COALESCE((SELECT odometer_end FROM trips previous WHERE previous.vehicle_id=r.vehicle_id
             AND previous.status='completed' ORDER BY previous.actual_return DESC,previous.id DESC LIMIT 1),v.initial_odometer) suggested_odometer,
          CASE WHEN r.status='in_progress' AND r.planned_return<@now THEN 1 ELSE 0 END late,
@@ -135,7 +135,6 @@ internal sealed partial class Store
                 old: old is null ? null : PlanText(old), current: PlanText(current));
             if (old is not null && old.Num("bill_id") > 0)
             {
-                UpdateDocument(c, t, key);
                 Log(c, t, s.Id, "waybills", "Путевой лист обновлён", trip: key, old: PlanText(old), current: PlanText(current));
             }
             else if (p.Issue) IssueDocument(c, t, key, s.Id, Format.Now);
@@ -148,29 +147,14 @@ internal sealed partial class Store
         $"{Format.Show(r["planned_departure"])} – {Format.Show(r["planned_return"])}\n" +
         $"Цель — {r.Str("trip_purpose")}\nКомментарий — {r.Str("dispatcher_comment")}";
 
-    private const string DocumentValues = """
-        SELECT d.full_name,CONCAT(v.brand,' ',v.model),v.registration_number,v.inventory_number,r.departure_point,
-         r.destination_point,r.route_description,r.planned_departure,r.planned_return
-        FROM trips r JOIN drivers d ON d.id=r.driver_id JOIN vehicles v ON v.id=r.vehicle_id WHERE r.id=@id
-        """;
-
     internal static void IssueDocument(MySqlConnection c, MySqlTransaction t, long id, long user, string date)
     {
         Exec(c, t, """
-            INSERT INTO waybills(trip_id,issued_by,issued_at,driver_name,vehicle_name,registration_number,inventory_number,
-             departure_point,destination_point,route_description,planned_departure,planned_return)
-            SELECT @id,@user,@date,p.* FROM (
-            """ + " " + DocumentValues + ") p", ("@id", id), ("@user", user), ("@date", date));
+            INSERT INTO waybills(trip_id,issued_by,issued_at)
+            VALUES(@id,@user,@date)
+            """, ("@id", id), ("@user", user), ("@date", date));
         long bill = Convert.ToInt64(Scalar(c, t, "SELECT LAST_INSERT_ID()"));
         Log(c, t, user, "waybills", "Путевой лист оформлен", trip: id, current: Format.Bill(bill));
-    }
-
-    private static void UpdateDocument(MySqlConnection c, MySqlTransaction t, long id)
-    {
-        Exec(c, t, """
-            UPDATE waybills SET (driver_name,vehicle_name,registration_number,inventory_number,departure_point,
-            destination_point,route_description,planned_departure,planned_return)=(
-            """ + " " + DocumentValues + ") WHERE trip_id=@id", ("@id", id));
     }
 
     public void Issue(Session s, long id, long revision)
